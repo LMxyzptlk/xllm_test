@@ -95,6 +95,8 @@ performance-n.cfg    Performance native 原生多轮压测配置
   "default_max_out_len": 1024,
   "default_request_rate": null,
   "default_pfx": null,
+  "temperature": null,        // 覆盖 generation_kwargs.temperature；null=不改
+  "ignore_eos": null,         // 覆盖 generation_kwargs.ignore_eos；null=不改
   "dataset_types": ["sharegpt"],
   "raw_gsm_path": "",
   "raw_sharegpt_path": "",
@@ -351,6 +353,21 @@ python3 run_perf.py \
   --request-rate 0
 ```
 
+生成参数覆盖（只对 performance-c 生效，null 表示保持 ais_bench 模型配置里的原值）：
+
+```bash
+# 固定温度 + 忽略 EOS 跑满 max_out_len
+python3 run_perf.py --mode performance-c -i 8192 -c 8 --temperature 0.6 --ignore-eos
+
+# 只改温度，ignore_eos 保持配置文件里的值
+python3 run_perf.py --mode performance-c -i 8192 -c 8 --temperature 0
+
+# 显式让生成遵循 EOS
+python3 run_perf.py --mode performance-c -i 8192 -c 8 --no-ignore-eos
+```
+
+也可以直接写在 `performance-c.cfg` 里：`"temperature": 0.6, "ignore_eos": true`，不传命令行参数时生效。每个用例开始前会把这两个值写进 `vllm_api_general_stream.py` 的 `generation_kwargs`。
+
 ### 3.2 Performance native
 
 ```bash
@@ -530,6 +547,8 @@ python3 run_perf.py --mode performance-c --ais-num-warmups 0     # 只保留内�
 
 ## 6. 版本
 
+- v1.7.1：performance-c 支持自定义 temperature / ignore_eos（配置 + 命令行）
+- v1.7.0：用例数支持 n × 并发数配置；输出 token 加权采信率和 RR
 - v1.6.3：精度评测单条失败不再中断整轮（accuracy/vlm 新增 ignore_errors，默认开启）
 - v1.6.2：压测数据集条数从 并发*4 改为 并发*10，减少单条请求波动
 - v1.6.1：完善性能测试预热，按用例并发预热多轮，新增 warmup 配置与冷热差输出

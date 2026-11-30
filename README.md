@@ -2,6 +2,13 @@
 
 ## 版本历史
 
+### v1.7.1 — 2026-11-30
+
+- **performance-c 支持自定义 temperature 和 ignore_eos**
+  - 新增 `performance-c.temperature` / `performance-c.ignore_eos`，`null` 表示保持 ais_bench 模型配置里的原值
+  - 新增 `--temperature` / `--ignore-eos` / `--no-ignore-eos` 命令行覆盖
+  - 每个用例前写入 `vllm_api_general_stream.py` 的 `generation_kwargs`，字段不存在时自动追加
+
 ### v1.7.0 — 2026-11-13
 
 - **用例数支持自由配置为 n × 并发数**
@@ -366,6 +373,8 @@ Performance concat 拼接压测专属配置：
   "default_max_out_len": 1024,
   "default_request_rate": null,
   "default_pfx": null,
+  "temperature": null,        // 覆盖 generation_kwargs.temperature；null=不改
+  "ignore_eos": null,         // 覆盖 generation_kwargs.ignore_eos；null=不改
   "dataset_types": ["sharegpt"],
   "raw_gsm_path": "",
   "raw_sharegpt_path": "",

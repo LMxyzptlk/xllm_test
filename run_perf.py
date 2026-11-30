@@ -245,6 +245,7 @@ def _load_cfg():
         "default_max_out_len", "default_request_rate", "default_pfx",
         "dataset_types", "raw_gsm_path", "raw_sharegpt_path", "raw_swebench_path",
         "warmup", "acceptance", "ais_num_warmups",
+        "temperature", "ignore_eos",
     }
     allowed_performance_vl_keys = {
         "dataset", "concurrencies", "number", "max_out_len", "min_out_len",
@@ -326,6 +327,12 @@ DEFAULT_PFX = _CONCAT_CFG.get("default_pfx")
 DATASET_TYPES = _CONCAT_CFG.get("dataset_types", ["sharegpt"])
 DATASET_BS_MULTIPLIER = int(_CONCAT_CFG.get("dataset_bs_multiplier", 10))
 DATASET_BS_MULTIPLIER_OVERRIDE = None
+
+# 生成参数覆盖；None 表示不改 ais_bench 模型配置里的原值
+CONCAT_TEMPERATURE = _CONCAT_CFG.get("temperature")
+CONCAT_IGNORE_EOS = _CONCAT_CFG.get("ignore_eos")
+TEMPERATURE_OVERRIDE = None
+IGNORE_EOS_OVERRIDE = None
 
 # Performance 预热配置（concat / native 各自独立，留空用默认值）
 CONCAT_WARMUP = dict(_CONCAT_CFG.get("warmup", {}) or {})
@@ -2193,6 +2200,87 @@ def set_model_cfg(params):
         print("  [cfg] 配置 -> {}".format(", ".join(changed)))
 
 
+def _py_literal(value):
+    """把 Python 值写成配置文件里的字面量。"""
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    if isinstance(value, str):
+        return repr(value)
+    return repr(value)
+
+
+def _set_generation_kwargs(params):
+    """改 vllm_api_general_stream.py 里 generation_kwargs=dict(...) 的字段.
+
+    和 set_model_cfg 分开处理，因为 generation_kwargs 是嵌套字典，
+    不能按 `field=...` 直接正则替换。字段不存在时追加进去。
+    params: dict, 值为 None 的字段跳过。
+    """
+    if not params:
+        return
+    params = {k: v for k, v in params.items() if v is not None}
+    if not params:
+        return
+
+    with open(MODEL_CFG, "r", encoding="utf-8") as f:
+        content = f.read()
+
+    match = re.search(r"(generation_kwargs\s*=\s*dict\()([^)]*)(\))", content)
+    if not match:
+        print("  [cfg] !! 警告: 在 {} 里找不到 generation_kwargs=dict(...)".format(MODEL_CFG))
+        return
+
+    body = match.group(2)
+    items = [
+        [m.group(1), m.group(2).strip()]
+        for m in re.finditer(r"([A-Za-z_]\w*)\s*=\s*([^,\n]+)", body)
+    ]
+    names = [name for name, _ in items]
+
+    changed = []
+    for key, value in params.items():
+        literal = _py_literal(value)
+        if key in names:
+            items[names.index(key)][1] = literal
+        else:
+            items.append([key, literal])
+            names.append(key)
+        changed.append("{}={}".format(key, literal))
+
+    indent_match = re.search(r"\n([ \t]+)\S", body)
+    indent = indent_match.group(1) if indent_match else "            "
+    # 保留原来的收尾缩进（闭合括号前），条目本身已带换行
+    tail_match = re.search(r"\n([ \t]*)$", body)
+    tail = tail_match.group(1) if tail_match else "        "
+
+    new_body = (
+        "\n"
+        + "".join(
+            "{}{}={},\n".format(indent, name, value) for name, value in items
+        )
+        + tail
+    )
+
+    new_content = content[:match.start(2)] + new_body + content[match.end(2):]
+    with open(MODEL_CFG, "w", encoding="utf-8") as f:
+        f.write(new_content)
+    print("  [cfg] generation_kwargs -> {}".format(", ".join(changed)))
+
+
+def _effective_temperature():
+    """performance-c 的 temperature：命令行优先，其次配置，None 表示不改。"""
+    if TEMPERATURE_OVERRIDE is not None:
+        return TEMPERATURE_OVERRIDE
+    return CONCAT_TEMPERATURE
+
+
+def _effective_ignore_eos():
+    """performance-c 的 ignore_eos：命令行优先，其次配置，None 表示不改。"""
+    if IGNORE_EOS_OVERRIDE is not None:
+        return IGNORE_EOS_OVERRIDE
+    return CONCAT_IGNORE_EOS
+
+
 def _read_model_cfg_field(field, default=None):
     """读取 ais_bench 模型配置里某个字段的当前值。"""
     if not MODEL_CFG or not os.path.exists(MODEL_CFG):
@@ -3089,6 +3177,14 @@ def run_case(case, skip_run=False):
         cfg = {"max_out_len": out_len, "request_rate": effective_rr, "batch_size": concurrency}
         set_model_cfg(cfg)
 
+        # 3.1) 生成参数覆盖 (temperature / ignore_eos)，None 表示保持 ais_bench 原值
+        gen_params = {
+            "temperature": _effective_temperature(),
+            "ignore_eos": _effective_ignore_eos(),
+        }
+        if any(value is not None for value in gen_params.values()):
+            _set_generation_kwargs(gen_params)
+
         # 4) 绑定数据集
         bind_dataset(ds_name)
 
@@ -3454,6 +3550,12 @@ def run_performance_mode(args):
 
     print("数据集目录 = {}".format(DATASET_DIR))
     print("数据采信率日志 = {}".format(_acceptance_log_glob() or "(未配置)"))
+    print("生成参数覆盖 = {}".format(
+        "temperature={}, ignore_eos={}".format(
+            "不改" if _effective_temperature() is None else _effective_temperature(),
+            "不改" if _effective_ignore_eos() is None else _effective_ignore_eos(),
+        )
+    ))
     print("执行目录(cwd) = {}".format(RUN_CWD))
     print("Excel 输出 = {}".format(EXCEL_PATH))
     active = {k: v for k, v in MODEL_CFG_PARAMS.items() if v is not None}
@@ -3685,6 +3787,13 @@ def main():
     ap.add_argument("--bs-multiplier", type=int, default=None,
                     help="performance-c: 数据集条数倍数，bs=并发×该值；默认取 "
                          "performance-c.dataset_bs_multiplier (10)")
+    ap.add_argument("--temperature", type=float, default=None,
+                    help="performance-c: 覆盖 generation_kwargs.temperature；默认取 "
+                         "performance-c.temperature (null=不改)")
+    ap.add_argument("--ignore-eos", dest="ignore_eos", action="store_true", default=None,
+                    help="performance-c: 生成忽略 EOS，跑满 max_out_len")
+    ap.add_argument("--no-ignore-eos", dest="ignore_eos", action="store_false", default=None,
+                    help="performance-c: 生成遵循 EOS；默认取 performance-c.ignore_eos (null=不改)")
     ap.add_argument("--pfx", type=int, nargs="+", default=None,
                     help="concat 模式: 前缀缓存重复率%% 列表；native_multiturn 忽略")
     ap.add_argument("--dataset-type", dest="dataset_type", nargs="+", default=None,
@@ -3731,6 +3840,7 @@ def main():
     global WARMUP_CONCURRENCY_OVERRIDE, AIS_NUM_WARMUPS_OVERRIDE
     global ACCEPTANCE_LOG_GLOB_OVERRIDE
     global DATASET_BS_MULTIPLIER_OVERRIDE
+    global TEMPERATURE_OVERRIDE, IGNORE_EOS_OVERRIDE
 
     if args.no_warmup:
         WARMUP_ENABLED_OVERRIDE = False
@@ -3746,6 +3856,12 @@ def main():
         if args.bs_multiplier < 1:
             raise RuntimeError("--bs-multiplier 必须 >= 1")
         DATASET_BS_MULTIPLIER_OVERRIDE = args.bs_multiplier
+    if args.temperature is not None:
+        if args.temperature < 0:
+            raise RuntimeError("--temperature 不能小于 0")
+        TEMPERATURE_OVERRIDE = args.temperature
+    if args.ignore_eos is not None:
+        IGNORE_EOS_OVERRIDE = bool(args.ignore_eos)
 
     if args.native_conversation_count is not None:
         NATIVE_CONVERSATION_COUNT = args.native_conversation_count
